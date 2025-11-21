@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="en" style="width:100%;height:100%;background:black;">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Nebula Client — Eaglercraft</title>
+    <meta name="viewport" content="width=device-width,initial-scale=1.0" />
+    <meta name="description" content="Nebula Client — Single-file Eaglercraft launcher" />
+    <style>
+      html, body { width:100%; height:100%; margin:0; background:#000; color:#ddd; font-family:system-ui, Arial, sans-serif; }
+      .topbar {
+        position:absolute; top:0; left:0; right:0; height:56px; display:flex; align-items:center; gap:16px;
+        padding:0 16px; background:linear-gradient(to right,#0b0f1a,#121a2a); border-bottom:1px solid #1e2a40;
+      }
+      .logo { width:28px; height:28px; border-radius:50%; background:#5ad; box-shadow:0 0 12px #5ad8; }
+      .title { font-weight:600; letter-spacing:0.2px; }
+      .meta { margin-left:auto; font-size:13px; color:#9fb3c8; }
+      .meta b { color:#cfe5ff; }
+      #game_frame { position:absolute; inset:56px 0 0 0; background:#000; }
+      .status {
+        position:absolute; bottom:12px; left:12px; padding:6px 10px; font-size:12px; color:#9fb3c8;
+        background:#0b0f1a; border:1px solid #1e2a40; border-radius:6px;
+      }
+      .status b { color:#cfe5ff; }
+    </style>
+
+    <script>
+      // Nebula Client launcher header text
+      const MC_BEDROCK = "1.21.123";
+      const MC_JAVA_SNAPSHOT = "25w46a";
+      const CLIENT_BUILD = "Alpha";
+      const CLIENT_STATUS = "Stable with experimental features";
+
+      // Core EaglercraftX options
+      const relayId = Math.floor(Math.random() * 3);
+      window.eaglercraftXOpts = {
+        container: "game_frame",
+        worldsDB: "worlds",
+        relays: [
+          { addr: "wss://relay.deev.is/", comment: "Relay #1", primary: relayId === 0 },
+          { addr: "wss://relay.lax1dude.net/", comment: "Relay #2", primary: relayId === 1 },
+          { addr: "wss://relay.shhnowisnottheti.me/", comment: "Relay #3", primary: relayId === 2 }
+        ],
+        // Replace with your EPW payload:
+        // - Either a data:application/octet-stream;base64,<EPW...>
+        // - Or a URL to an EPW file
+        assetsURI: "data:application/octet-stream;base64,REPLACE_WITH_EPW_BASE64"
+      };
+    </script>
+
+    <!-- Lightweight bootstrap: fetch EPW, decode splash, load loader.js + loader.wasm -->
+    <script>
+      "use strict";
+
+      async function preloadImage(url) {
+        return new Promise(resolve => {
+          const img = new Image();
+          img.onload = () => resolve();
+          img.onerror = () => resolve();
+          img.src = url;
+          setTimeout(resolve, 50);
+        });
+      }
+
+      async function fetchBuffer(urlOrData) {
+        if (urlOrData.startsWith("data:")) {
+          try {
+            const res = await fetch(urlOrData, { cache: "force-cache" });
+            return await res.arrayBuffer();
+          } catch {
+            // Fallback manual base64 decode
+            const base64 = urlOrData.split(",")[1];
+            const binStr = atob(base64);
+            const len = binStr.length;
+            const buf = new Uint8Array(len);
+            for (let i = 0; i < len; i++) buf[i] = binStr.charCodeAt(i);
+            return buf.buffer;
+          }
+        } else {
+          const res = await fetch(urlOrData, { cache: "force-cache" });
+          return await res.arrayBuffer();
+        }
+      }
+
+      function errorSplash(root, title) {
+        root.innerHTML = "";
+        const h2 = document.createElement("h2");
+        h2.textContent = title;
+        h2.style.cssText = "color:#AA0000;padding:24px;font-family:sans-serif;margin:0;";
+        const h4 = document.createElement("h4");
+        h4.textContent = "Try again later";
+        h4.style.cssText = "color:#AA0000;padding:0 24px 24px;font-family:sans-serif;margin:0;";
+        root.style.backgroundColor = "white";
+        root.append(h2, h4);
+      }
+
+      window.main = async function () {
+        const opts = window.eaglercraftXOpts;
+        if (!opts || typeof opts.container !== "string") {
+          alert("Invalid eaglercraftXOpts.container");
+          return;
+        }
+
+        const root = document.getElementById(opts.container);
+        if (!root) {
+          alert(`Container #${opts.container} not found`);
+          return;
+        }
+
+        // Reset container
+        root.innerHTML = "";
+        const splash = document.createElement("div");
+        splash.style.width = "100%";
+        splash.style.height = "100%";
+        splash.style.setProperty("image-rendering", "pixelated");
+        splash.style.background = "center / contain no-repeat url('') white";
+        root.appendChild(splash);
+
+        // Fetch EPW
+        let epw;
+        try {
+          epw = await fetchBuffer(opts.assetsURI);
+        } catch {
+          errorSplash(root, "Failed to download EPW file!");
+          return;
+        }
+        if (!epw || epw.byteLength < 384) {
+          errorSplash(root, "EPW file is invalid!");
+          return;
+        }
+
+        // Minimal EPW parsing (magic + offsets)
+        const dv = new DataView(epw);
+        const MAGIC0 = 0x24454750; // "PEG$" style placeholder magic; adapt to your EPW
+        const MAGIC1 = 0x4D534157; // "WASM"
+        // Note: If your EPW uses different header layout, plug in the correct constants/offsets
+
+        // Attempt generic offsets (these must match your EPW packer)
+        const splashOffset = dv.getUint32(100, true);
+        const splashLen    = dv.getUint32(104, true);
+        const mimeOffset   = dv.getUint32(108, true);
+        const mimeLen      = dv.getUint32(112, true);
+
+        const loaderJsOffset = dv.getUint32(164, true);
+        const loaderJsLen    = dv.getUint32(168, true);
+        const loaderWasmOffset = dv.getUint32(180, true);
+        const loaderWasmLen    = dv.getUint32(184, true);
+
+        // Build splash URL
+        try {
+          const splashBytes = new Uint8Array(epw, splashOffset, splashLen);
+          const mimeBytes   = new Uint8Array(epw, mimeOffset, mimeLen);
+          const mimeType    = new TextDecoder("utf-8").decode(mimeBytes);
+          const splashURL = URL.createObjectURL(new Blob([splashBytes], { type: mimeType }));
+          await preloadImage(splashURL);
+          splash.style.background = `center / contain no-repeat url("${splashURL}"), 0 0 / 1000000% 1000000% no-repeat url("${splashURL}") white`;
+        } catch {
+          // non-fatal
+        }
+
+        // Create loader URLs
+        const loaderJsURL = URL.createObjectURL(new Blob(
+          [new Uint8Array(epw, loaderJsOffset, loaderJsLen)],
+          { type: "text/javascript;charset=utf-8" }
+        ));
+        const loaderWasmURL = URL.createObjectURL(new Blob(
+          [new Uint8Array(epw, loaderWasmOffset, loaderWasmLen)],
+          { type: "application/wasm" }
+        ));
+
+        // Prepare loader context
+        const forwardedOpts = {};
+        for (const [k, v] of Object.entries(opts)) {
+          if (k !== "container" && k !== "assetsURI") forwardedOpts[k] = v;
+        }
+        window.__eaglercraftXLoaderContextPre = {
+          rootElement: root,
+          eaglercraftXOpts: forwardedOpts,
+          theEPWFileBuffer: epw,
+          loaderWASMURL: loaderWasmURL
+        };
+
+        // Append loader.js
+        const s = document.createElement("script");
+        s.type = "text/javascript";
+        s.src = loaderJsURL;
+        document.head.appendChild(s);
+      };
+    </script>
+  </head>
+
+  <body onload="main()">
+    <div class="topbar">
+      <div class="logo"></div>
+      <div class="title">Nebula Client</div>
+      <div class="meta">
+        <b>Based on:</b> Minecraft Bedrock { MC_BEDROCK } • Java snapshot { MC_JAVA_SNAPSHOT } • Build { CLIENT_BUILD } • { CLIENT_STATUS }
+      </div>
+    </div>
+    <div id="game_frame"></div>
+    <div class="status">
+      <b>Status:</b> Initializing EPW… If this stalls, verify assetsURI points to a valid EPW pack.
+    </div>
+  </body>
+</html>
